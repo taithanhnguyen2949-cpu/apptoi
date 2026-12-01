@@ -1,0 +1,307 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tao code app
+        run: |
+          mkdir -p Sources
+          cat > Info.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>TrungGian</string>
+            <key>CFBundleIdentifier</key><string>com.trunggian.app</string>
+            <key>CFBundleName</key><string>TrungGian</string>
+            <key>CFBundleDisplayName</key><string>Trung Gian</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>MinimumOSVersion</key><string>15.0</string>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+            <key>UILaunchScreen</key><dict/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationPortrait</string>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>NSAppTransportSecurity</key>
+            <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+          </dict>
+          </plist>
+          EOF
+          cat > Sources/App.swift <<'EOF'
+          import SwiftUI
+          import WebKit
+
+          @main
+          struct TrungGianApp: App {
+              var body: some Scene { WindowGroup { RootView() } }
+          }
+
+          // ===== Man hinh nhap ten mien =====
+          struct RootView: View {
+              @AppStorage("sites") private var sitesRaw = ""
+              @State private var input = ""
+              @State private var current: URL? = nil
+
+              var sites: [String] { sitesRaw.split(separator: "\n").map(String.init) }
+
+              func makeURL(_ s: String) -> URL? {
+                  var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                  if t.isEmpty { return nil }
+                  if !t.lowercased().hasPrefix("http") { t = "https://" + t }
+                  return URL(string: t)
+              }
+
+              func open(_ s: String) {
+                  guard let u = makeURL(s) else { return }
+                  let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                  if !sites.contains(t) { sitesRaw = (sites + [t]).joined(separator: "\n") }
+                  input = ""
+                  current = u
+              }
+
+              var body: some View {
+                  if let u = current {
+                      BrowserView(start: u, close: { current = nil })
+                  } else {
+                      NavigationView {
+                          List {
+                              Section(header: Text("Nhập tên miền")) {
+                                  HStack {
+                                      TextField("vd: example.com", text: $input)
+                                          .keyboardType(.URL)
+                                          .textInputAutocapitalization(.never)
+                                          .disableAutocorrection(true)
+                                          .onSubmit { open(input) }
+                                      Button("Mở") { open(input) }
+                                  }
+                              }
+                              Section(header: Text("Đã lưu (vuốt trái để xoá)")) {
+                                  ForEach(sites, id: \.self) { s in
+                                      Button(s) { open(s) }
+                                  }
+                                  .onDelete { i in
+                                      var a = sites
+                                      a.remove(atOffsets: i)
+                                      sitesRaw = a.joined(separator: "\n")
+                                  }
+                              }
+                          }
+                          .navigationTitle("Trung Gian")
+                      }
+                      .navigationViewStyle(.stack)
+                  }
+              }
+          }
+
+          // ===== Trinh duyet =====
+          struct WebRep: UIViewRepresentable {
+              let web: Web
+              func makeUIView(context: Context) -> WKWebView { web.view }
+              func updateUIView(_ v: WKWebView, context: Context) {}
+          }
+
+          struct BrowserView: View {
+              @StateObject private var web: Web
+              let close: () -> Void
+              @State private var showBar = true
+
+              init(start: URL, close: @escaping () -> Void) {
+                  _web = StateObject(wrappedValue: Web(start: start))
+                  self.close = close
+              }
+
+              func btn(_ icon: String, _ action: @escaping () -> Void) -> some View {
+                  Button(action: action) {
+                      Image(systemName: icon).font(.system(size: 19)).frame(width: 30, height: 30)
+                  }
+              }
+
+              var body: some View {
+                  ZStack(alignment: .bottom) {
+                      WebRep(web: web).ignoresSafeArea(edges: .bottom)
+                      if showBar {
+                          HStack(spacing: 14) {
+                              btn("chevron.backward") { web.view.goBack() }
+                              btn("chevron.forward") { web.view.goForward() }
+                              btn("arrow.clockwise") { web.view.reload() }
+                              btn("house") { close() }
+                              btn(web.adblock ? "shield.fill" : "shield") { web.toggleAds() }
+                              btn(web.dark ? "moon.fill" : "moon") { web.toggleDark() }
+                              btn("chevron.down") { showBar = false }
+                          }
+                          .padding(.horizontal, 16).padding(.vertical, 8)
+                          .background(.ultraThinMaterial)
+                          .clipShape(Capsule())
+                          .padding(.bottom, 6)
+                      } else {
+                          btn("chevron.up") { showBar = true }
+                              .background(.ultraThinMaterial)
+                              .clipShape(Circle())
+                              .padding(.bottom, 6)
+                      }
+                  }
+              }
+          }
+
+          final class Web: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+              let view: WKWebView
+              var host = ""
+              var ruleList: WKContentRuleList?
+              @Published var adblock = UserDefaults.standard.object(forKey: "adblock") as? Bool ?? true
+              @Published var dark = UserDefaults.standard.bool(forKey: "dark")
+
+              // Cac ten mien quang cao bi chan
+              static let adDomains = [
+                  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+                  "adnxs.com", "adsterra.com", "popads.net", "popcash.net", "propellerads.com",
+                  "onclickads.net", "exoclick.com", "exosrv.com", "juicyads.com",
+                  "trafficjunky.com", "clickadu.com", "hilltopads.net", "adcash.com",
+                  "mgid.com", "taboola.com", "outbrain.com", "revcontent.com", "adsco.re",
+                  "a-ads.com", "pubmatic.com", "rubiconproject.com", "criteo.com",
+                  "amazon-adsystem.com", "adform.net", "admaven.com", "ad-maven.com",
+                  "richads.com", "monetag.com", "profitablecpmrate.com",
+                  "highperformanceformat.com", "effectivegatecpm.com", "adskeeper.com",
+                  "onclkds.com", "tsyndicate.com", "trafficfactory.biz", "adexchangeclear.com"
+              ]
+
+              // Cac phan tu quang cao bi an
+              static let hide = ".ads,.ad,.adv,.advert,.advertisement,.ad-banner,.banner-ads,.ads-banner,.adsbygoogle,ins.adsbygoogle,[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],iframe[src*=\"doubleclick\"],iframe[src*=\"googlesyndication\"],[class^=\"ads-\"],[id^=\"ads-\"],[class^=\"adv-\"],[id^=\"ads_\"]"
+
+              static var rulesJSON: String {
+                  let r: [[String: Any]] = adDomains.map {
+                      ["trigger": ["url-filter": $0.replacingOccurrences(of: ".", with: "\\.")],
+                       "action": ["type": "block"]]
+                  }
+                  let d = try! JSONSerialization.data(withJSONObject: r)
+                  return String(decoding: d, as: UTF8.self)
+              }
+
+              init(start: URL) {
+                  let cfg = WKWebViewConfiguration()
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.applicationNameForUserAgent = "Version/17.0 Mobile/15E148 Safari/604.1"
+                  view = WKWebView(frame: .zero, configuration: cfg)
+                  super.init()
+                  view.navigationDelegate = self
+                  view.uiDelegate = self
+                  view.allowsBackForwardNavigationGestures = true
+                  host = start.host ?? ""
+                  WKContentRuleListStore.default().compileContentRuleList(
+                      forIdentifier: "ads", encodedContentRuleList: Web.rulesJSON
+                  ) { [weak self] list, _ in
+                      DispatchQueue.main.async {
+                          self?.ruleList = list
+                          self?.setup()
+                          self?.view.load(URLRequest(url: start))
+                      }
+                  }
+              }
+
+              func script() -> String {
+                  let ads = adblock ? "true" : "false"
+                  let dk = dark ? "true" : "false"
+                  return """
+                  (function(){
+                    var css = '.tg-dark{filter:invert(1) hue-rotate(180deg)}.tg-dark img,.tg-dark video,.tg-dark canvas,.tg-dark picture{filter:invert(1) hue-rotate(180deg)}';
+                    if (\(ads)) { css += '\(Web.hide){display:none!important}'; }
+                    var s = document.createElement('style');
+                    s.textContent = css;
+                    (document.head || document.documentElement).appendChild(s);
+                    if (\(dk)) { document.documentElement.classList.add('tg-dark'); }
+                    if (\(ads)) { window.open = function(){ return null; }; }
+                  })();
+                  """
+              }
+
+              func setup() {
+                  let u = view.configuration.userContentController
+                  u.removeAllUserScripts()
+                  u.removeAllContentRuleLists()
+                  u.addUserScript(WKUserScript(source: script(), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+                  if adblock, let l = ruleList { u.add(l) }
+              }
+
+              func toggleAds() {
+                  adblock.toggle()
+                  UserDefaults.standard.set(adblock, forKey: "adblock")
+                  setup()
+                  view.reload()
+              }
+
+              func toggleDark() {
+                  dark.toggle()
+                  UserDefaults.standard.set(dark, forKey: "dark")
+                  setup()
+                  view.evaluateJavaScript("document.documentElement.classList.toggle('tg-dark', \(dark))")
+              }
+
+              func base(_ h: String) -> String {
+                  h.split(separator: ".").suffix(2).joined(separator: ".")
+              }
+
+              // Chan chuyen huong la / popup
+              func webView(_ webView: WKWebView, decidePolicyFor a: WKNavigationAction,
+                           decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                  if adblock, let url = a.request.url {
+                      if let s = url.scheme, !["http", "https", "about", "blob", "data"].contains(s) {
+                          decisionHandler(.cancel); return
+                      }
+                      if a.navigationType == .other, a.targetFrame?.isMainFrame == true,
+                         let h = url.host, !h.isEmpty, base(h) != base(host) {
+                          decisionHandler(.cancel); return
+                      }
+                  }
+                  decisionHandler(.allow)
+              }
+
+              func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+                  if let h = webView.url?.host, !h.isEmpty { host = h }
+              }
+
+              func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                           for a: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+                  if let h = a.request.url?.host, !adblock || base(h) == base(host) {
+                      webView.load(a.request)
+                  }
+                  return nil
+              }
+          }
+          EOF
+
+      - name: Build IPA
+        run: |
+          set -e
+          APP=build/Payload/TrungGian.app
+          mkdir -p "$APP"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          swiftc -sdk "$SDK" -target arm64-apple-ios15.0 -O -parse-as-library \
+            -module-name TrungGian -o "$APP/TrungGian" Sources/App.swift
+          cp Info.plist "$APP/Info.plist"
+          cd build
+          zip -qry TrungGian.ipa Payload
+
+      - name: Dang file IPA len Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Trung Gian bản ${{ github.run_number }}
+          files: build/TrungGian.ipa
+          make_latest: true
